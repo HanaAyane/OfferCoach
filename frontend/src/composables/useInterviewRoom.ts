@@ -26,7 +26,10 @@ export type StreamState = 'idle' | 'connecting' | 'streaming' | 'done' | 'error'
 
 const DRAFT_DEBOUNCE_MS = 3000
 const FEEDBACK_POLL_MS = 700
-const FEEDBACK_TIMEOUT_MS = 20000
+// 后端单次 AI 调用上限（AI_TIMEOUT）默认 60s、推理模型建议 120s；前端必须在后端
+// 超时并降级之后才放弃，否则会在反馈即将落库前误报超时。这里统一留 30s 余量。
+const AI_SYNC_TIMEOUT_MS = 150_000
+const FEEDBACK_TIMEOUT_MS = AI_SYNC_TIMEOUT_MS
 
 /**
  * 面试间领域逻辑：会话与题目加载、作答状态、单题计时、反馈轮询、草稿与状态机动作。
@@ -702,7 +705,11 @@ export function useInterviewRoom(sessionId: MaybeRefOrGetter<string>) {
     followUpLoading.value = true
     followUpError.value = ''
     try {
-      const followUp = await interviewsApi.requestFollowUp(sessionKey(), question.id)
+      const followUp = await interviewsApi.requestFollowUp(
+        sessionKey(),
+        question.id,
+        AI_SYNC_TIMEOUT_MS,
+      )
       questions.value.push({
         id: followUp.id,
         seq: followUp.seq,
@@ -835,7 +842,11 @@ export function useInterviewRoom(sessionId: MaybeRefOrGetter<string>) {
     streamState.value = 'connecting'
     streamError.value = ''
     try {
-      const feedback = await interviewsApi.generateAnswerFeedback(sessionKey(), answerId)
+      const feedback = await interviewsApi.generateAnswerFeedback(
+        sessionKey(),
+        answerId,
+        AI_SYNC_TIMEOUT_MS,
+      )
       applyFeedback(question.id, feedback)
     } catch (cause) {
       streamState.value = 'error'
