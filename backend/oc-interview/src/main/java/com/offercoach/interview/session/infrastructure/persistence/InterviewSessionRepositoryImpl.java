@@ -24,6 +24,11 @@ public class InterviewSessionRepositoryImpl implements InterviewSessionRepositor
     }
 
     @Override
+    public Optional<InterviewSession> findOwnedForUpdate(long userId, long id) {
+        return Optional.ofNullable(toSession(sessionMapper.findOwnedForUpdate(userId, id)));
+    }
+
+    @Override
     public Optional<InterviewSession> findAny(long id) {
         return Optional.ofNullable(toSession(sessionMapper.findAny(id)));
     }

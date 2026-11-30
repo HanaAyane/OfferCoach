@@ -13,6 +13,8 @@ public interface InterviewSessionRepository {
 
     Optional<InterviewSession> findOwned(long userId, long id);
 
+    Optional<InterviewSession> findOwnedForUpdate(long userId, long id);
+
     Optional<InterviewSession> findAny(long id);
 
     /**

@@ -2,10 +2,10 @@ package com.offercoach.interview.session.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -23,7 +23,6 @@ import com.offercoach.interview.resume.domain.Resume;
 import com.offercoach.interview.session.application.QuestionContextBuilder.QuestionContext;
 import com.offercoach.interview.session.application.QuestionGroundingService.Grounding;
 import com.offercoach.interview.session.application.QuestionGroundingService.Source;
-import com.offercoach.interview.session.application.port.InterviewQuestionRepository;
 import com.offercoach.interview.session.application.port.InterviewSessionRepository;
 import com.offercoach.interview.session.domain.InterviewQuestion;
 import com.offercoach.interview.session.domain.InterviewSession;
@@ -37,6 +36,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.databind.ObjectMapper;
@@ -57,9 +57,6 @@ class QuestionGenerationWorkerTest {
 
     @Mock
     private InterviewSessionRepository sessionRepository;
-
-    @Mock
-    private InterviewQuestionRepository questionRepository;
 
     @Mock
     private ResumeRepository resumeRepository;
@@ -85,6 +82,9 @@ class QuestionGenerationWorkerTest {
     @Mock
     private QuestionGroundingService groundingService;
 
+    @Captor
+    private ArgumentCaptor<List<InterviewQuestion>> published;
+
     private JsonCodec jsonCodec;
     private QuestionGenerationWorker worker;
 
@@ -93,7 +93,6 @@ class QuestionGenerationWorkerTest {
         jsonCodec = new JsonCodec(new ObjectMapper());
         worker = new QuestionGenerationWorker(
                 sessionRepository,
-                questionRepository,
                 resumeRepository,
                 jdRepository,
                 questionRetriever,
@@ -115,6 +114,7 @@ class QuestionGenerationWorkerTest {
                         12L, 42L, "注册护士", null, "JD 原文", null, null, null, "hash", null, "MANUAL", null)));
         when(sessionService.configOf(session))
                 .thenReturn(new SessionConfig(5, "MIXED", "STANDARD", "TEXT", 120, "zh-CN"));
+        when(sessionService.publishQuestions(eq(42L), eq(7L), anyList())).thenReturn(true);
     }
 
     @Test
@@ -146,12 +146,10 @@ class QuestionGenerationWorkerTest {
         ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
         verify(aiGateway).complete(eq(AiScene.QUESTION_GEN), anyString(), prompt.capture());
         assertThat(prompt.getValue()).contains("非技术岗", "https://example.com/nurse");
-        verify(sessionService).markReady(7L);
-
-        ArgumentCaptor<InterviewQuestion> inserted = ArgumentCaptor.forClass(InterviewQuestion.class);
-        verify(questionRepository, times(5)).insert(inserted.capture());
+        verify(sessionService).publishQuestions(eq(42L), eq(7L), published.capture());
+        assertThat(published.getValue()).extracting(InterviewQuestion::seq).containsExactly(1, 2, 3, 4, 5);
         Map<String, Object> retrieval =
-                jsonCodec.readMap(inserted.getAllValues().getFirst().retrievalJson());
+                jsonCodec.readMap(published.getValue().getFirst().retrievalJson());
         assertThat(retrieval).containsEntry("source", "GENERATED").containsEntry("groundingStatus", "HIT");
         assertThat(retrieval.get("searchSources"))
                 .asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.LIST)
@@ -176,12 +174,9 @@ class QuestionGenerationWorkerTest {
         ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
         verify(aiGateway).complete(eq(AiScene.QUESTION_GEN), anyString(), prompt.capture());
         assertThat(prompt.getValue()).contains("技术岗").doesNotContain("联网检索资料");
-        verify(sessionService).markReady(7L);
-
-        ArgumentCaptor<InterviewQuestion> inserted = ArgumentCaptor.forClass(InterviewQuestion.class);
-        verify(questionRepository, times(5)).insert(inserted.capture());
+        verify(sessionService).publishQuestions(eq(42L), eq(7L), published.capture());
         Map<String, Object> retrieval =
-                jsonCodec.readMap(inserted.getAllValues().getFirst().retrievalJson());
+                jsonCodec.readMap(published.getValue().getFirst().retrievalJson());
         assertThat(retrieval).containsEntry("source", "GENERATED").doesNotContainKey("groundingStatus");
     }
 }

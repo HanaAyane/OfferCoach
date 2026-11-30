@@ -19,7 +19,8 @@ public record SessionDetailResponse(
         String reportId,
         String startedAt,
         String lastActiveAt,
-        String createdAt) {
+        String createdAt,
+        Boolean quotaRefunded) {
 
     public record ConfigView(
             int questionCount,

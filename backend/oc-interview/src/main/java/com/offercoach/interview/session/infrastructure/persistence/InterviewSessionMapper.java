@@ -27,6 +27,9 @@ public interface InterviewSessionMapper {
     @Select("SELECT " + COLUMNS + " FROM interview_session WHERE id = #{id} AND user_id = #{userId}")
     InterviewSessionDO findOwned(@Param("userId") long userId, @Param("id") long id);
 
+    @Select("SELECT " + COLUMNS + " FROM interview_session WHERE id = #{id} AND user_id = #{userId} FOR UPDATE")
+    InterviewSessionDO findOwnedForUpdate(@Param("userId") long userId, @Param("id") long id);
+
     @Select("SELECT " + COLUMNS + " FROM interview_session WHERE id = #{id}")
     InterviewSessionDO findAny(@Param("id") long id);
 

@@ -180,9 +180,17 @@ async function waitUntilReady(id: string): Promise<InterviewSession> {
     const detail = await interviewsApi.getInterview(id)
     if (detail.status === 'READY' || detail.status === 'IN_PROGRESS') return detail
     if (detail.status === 'FAILED' || detail.status === 'ABANDONED') {
+      idempotencyKey = null
+      const outcome = detail.status === 'FAILED' ? '出题失败' : '本场面试已放弃'
+      const refund =
+        detail.quotaRefunded === undefined
+          ? ''
+          : detail.quotaRefunded
+            ? '额度已返还。'
+            : '本场未返还面试额度。'
       throw new ApiError({
         code: 'QUESTION_GEN_FAILED',
-        message: '出题失败，额度已返还；可以调整配置后重新创建',
+        message: `${outcome}。${refund}可以调整配置后重新创建。`,
         status: 502,
       })
     }
@@ -224,7 +232,7 @@ async function startInterview(): Promise<void> {
       idempotencyKey,
     )
     phase.value = 'preparing'
-    await interviewsApi.startInterview(session.id)
+    if (session.status === 'CREATED') await interviewsApi.startInterview(session.id)
     const ready = await waitUntilReady(session.id)
     idempotencyKey = null
     await store.loadQuota()
@@ -240,6 +248,7 @@ async function startInterview(): Promise<void> {
     startError.value = errorMessage(cause, '创建面试失败，请稍后重试')
     if (cause instanceof ApiError) {
       startErrorCode.value = cause.code
+      if (cause.code === 'QUESTION_GEN_FAILED') await store.loadQuota()
       if (cause.status === 409) {
         const sessionId = cause.details.sessionId ?? cause.details.session_id
         conflictSessionId.value = typeof sessionId === 'string' ? sessionId : ''
