@@ -93,6 +93,11 @@ const {
 
 const endDialogOpen = ref(false)
 const abandonDialogOpen = ref(false)
+const refundNotice = computed(() => {
+  const refunded = session.value?.quotaRefunded
+  if (refunded === undefined) return ''
+  return refunded ? '面试额度已返还。' : '本场未返还面试额度。'
+})
 /** 手机上反馈卡在作答栏下方，提交后自动带用户看过去。 */
 const isWideRoom = useMediaQuery('(min-width: 1024px)')
 
@@ -239,7 +244,7 @@ onBeforeRouteLeave(() => {
       <Alert
         variant="danger"
         title="本场面试出题失败"
-        description="额度已按规则返还。可以调整配置后重新创建，或稍后再试。"
+        :description="`${refundNotice}可以调整配置后重新创建，或稍后再试。`"
       />
       <div class="mt-4 flex flex-wrap justify-end gap-2">
         <Button variant="outline" @click="goDashboard">返回工作台</Button>
@@ -251,7 +256,7 @@ onBeforeRouteLeave(() => {
       <EmptyState
         :icon="AlertTriangle"
         title="本场面试已放弃"
-        description="未提交回答的额度已按规则返还；已作答内容不再计入报告。"
+        :description="refundNotice || '可以返回工作台或重新创建面试。'"
       >
         <template #action>
           <div class="flex flex-wrap items-center justify-center gap-2">
@@ -478,7 +483,7 @@ onBeforeRouteLeave(() => {
       <Dialog
         v-model:open="abandonDialogOpen"
         title="放弃本场面试？"
-        description="未提交任何回答时会返还面试额度；已作答部分不再返还，也不会生成报告。"
+        description="面试题发布前可返还额度。放弃后可以重新创建面试。"
         size="sm"
       >
         <Alert

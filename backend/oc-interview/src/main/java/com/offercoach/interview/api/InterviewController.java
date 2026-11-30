@@ -364,7 +364,10 @@ public class InterviewController {
                 if ("FAILED".equals(view.status()) || "ABANDONED".equals(view.status())) {
                     emitter.send(SseEmitter.event()
                             .name("failed")
-                            .data(Map.of("code", "QUESTION_GEN_FAILED", "status", view.status())));
+                            .data(Map.of(
+                                    "code", "QUESTION_GEN_FAILED",
+                                    "status", view.status(),
+                                    "quotaRefunded", Boolean.TRUE.equals(view.quotaRefunded()))));
                     emitter.complete();
                     return;
                 }
@@ -408,7 +411,8 @@ public class InterviewController {
                 view.reportId(),
                 timestamp(view.startedAt()),
                 timestamp(view.lastActiveAt()),
-                timestamp(view.createdAt()));
+                timestamp(view.createdAt()),
+                view.quotaRefunded());
     }
 
     private static QuestionItemResponse toQuestion(InterviewSessionService.QuestionView view) {

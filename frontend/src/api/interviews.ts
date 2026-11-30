@@ -39,6 +39,7 @@ interface InterviewDto {
   jdSourceUrl?: string | null | undefined
   questionCount?: number | null | undefined
   reportId?: string | null | undefined
+  quotaRefunded?: boolean | null | undefined
 }
 
 interface QuestionDto {
@@ -123,6 +124,7 @@ export function mapInterview(dto: InterviewDto): InterviewSession {
     jdSourceUrl: dto.jdSourceUrl ?? null,
     questionCount: dto.questionCount ?? undefined,
     reportId: dto.reportId ?? null,
+    quotaRefunded: dto.quotaRefunded ?? undefined,
   }
 }
 

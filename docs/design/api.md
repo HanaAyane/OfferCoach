@@ -582,7 +582,7 @@ event: ping
 data: {"ts":"2026-11-07T09:40:10Z"}
 ```
 
-失败时：`event: failed` + `data: {"code":"QUESTION_GEN_FAILED","refunded":true}`。
+整套题提交后才发送 `question_ready`。失败或放弃时发送 `event: failed`，数据示例为 `{"code":"QUESTION_GEN_FAILED","status":"FAILED","quotaRefunded":true}`。`quotaRefunded` 来自额度流水。
 
 ### 6.3 查询会话与题目
 
@@ -605,7 +605,9 @@ data: {"ts":"2026-11-07T09:40:10Z"}
 }
 ```
 
-`GET /interviews/{id}/questions`（仅返回当前及已答题目，未到题不打乱顺序）
+会话为 `FAILED` 或 `ABANDONED` 时，详情的 `quotaRefunded` 表示该场的返还是否已入账。其他状态可省略此字段或返回 `null`。
+
+`GET /interviews/{id}/questions` 在 `CREATED` 或 `PREPARING` 时返回空列表。发布后按现有题目顺序返回，`FAILED` 或 `ABANDONED` 时返回 `409 STATE_CONFLICT`。
 
 ```json
 {
@@ -627,7 +629,7 @@ data: {"ts":"2026-11-07T09:40:10Z"}
 
 - `POST /interviews/{id}/questions/{qid}/skip` → `204`；计 0 分，状态 `SKIPPED`。
 - `POST /interviews/{id}/pause`、`POST /interviews/{id}/resume` 切换 `PAUSED/IN_PROGRESS`。
-- `POST /interviews/{id}/abandon` → `204`：主动放弃会话。未提交任何回答时返还额度；已作答不返还。允许从 `CREATED/PREPARING/READY/IN_PROGRESS/PAUSED` 发起。
+- `POST /interviews/{id}/abandon` → `204`。允许从 `CREATED/PREPARING/READY/IN_PROGRESS/PAUSED` 主动放弃。题集发布前返还额度，可从会话详情读取 `quotaRefunded`。
 
 ### 6.4 提交回答
 
