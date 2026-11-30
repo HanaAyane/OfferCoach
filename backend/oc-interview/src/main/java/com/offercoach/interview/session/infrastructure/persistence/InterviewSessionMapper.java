@@ -105,10 +105,14 @@ public interface InterviewSessionMapper {
     @Update(
             """
             UPDATE interview_session
-            SET status = 'READY', updated_at = now()
+            SET status = 'READY', scoring_context = CAST(#{scoringContext,jdbcType=VARCHAR} AS jsonb),
+                updated_at = now()
             WHERE id = #{id} AND status = 'PREPARING'
             """)
-    int markReady(@Param("id") long id);
+    int markReady(@Param("id") long id, @Param("scoringContext") String scoringContext);
+
+    @Select("SELECT scoring_context::text FROM interview_session WHERE id = #{id}")
+    String findScoringContext(@Param("id") long id);
 
     @Update(
             """
@@ -163,7 +167,7 @@ public interface InterviewSessionMapper {
             """
             UPDATE interview_session
             SET status = 'COMPLETED', total_score = #{totalScore}, updated_at = now()
-            WHERE id = #{id} AND status = 'REPORT_GENERATING'
+            WHERE id = #{id} AND status IN ('REPORT_GENERATING', 'COMPLETED', 'REPORT_FAILED')
             """)
     int complete(@Param("id") long id, @Param("totalScore") BigDecimal totalScore);
 
@@ -213,23 +217,11 @@ public interface InterviewSessionMapper {
     @Update(
             """
             UPDATE interview_session
-            SET answered_count = answered_count + 1,
-                current_seq = LEAST(current_seq + 1, question_count + 1),
-                last_active_at = now(),
-                updated_at = now()
+            SET answered_count = answered_count + CASE WHEN #{answered} THEN 1 ELSE 0 END,
+                current_seq = #{nextSeq}, last_active_at = now(), updated_at = now()
             WHERE id = #{id} AND status = 'IN_PROGRESS'
             """)
-    int advanceAfterAnswer(@Param("id") long id);
-
-    @Update(
-            """
-            UPDATE interview_session
-            SET current_seq = LEAST(current_seq + 1, question_count + 1),
-                last_active_at = now(),
-                updated_at = now()
-            WHERE id = #{id} AND status = 'IN_PROGRESS'
-            """)
-    int advanceAfterSkip(@Param("id") long id);
+    int advanceQuestion(@Param("id") long id, @Param("nextSeq") int nextSeq, @Param("answered") boolean answered);
 
     @Select(
             """

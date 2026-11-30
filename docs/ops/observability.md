@@ -55,6 +55,12 @@
 - 告警去重与抑制：同一根因只发一条；维护窗口静默。
 - 分级：P0 全站不可用/数据泄露；P1 主链路受阻；P2 局部或成本异常；P3 提醒。
 
+### 面试任务
+
+`interview_job` 是任务状态来源。按 `kind` 统计待执行任务、最早到期时间、正在处理、租约过期及终态失败数。应用的「面试任务」日志包含任务类型、业务 ID、等待和处理耗时、尝试次数、重新领取标记及处理结果。`retrieval_json.actualSource` 和 `fallbackReason` 可用于估算模板降级率。Token 用量按 `ai_call_log` 的调用记录汇总，追问和评分证据复核分别使用 `QUESTION_FOLLOW_UP` 和 `FEEDBACK_EVIDENCE` 场景。
+
+发布时先停旧进程并等待在途任务收尾，再迁移和启动新版本。迁移把仍在 `PREPARING`、`SCORING`、`GENERATING` 的记录补入队列。用 `oc.interview.jobs.dispatch-enabled=false` 暂停新领取。切换时可通过 `oc.interview.jobs.kinds` 逐步启用 `QUESTIONS`、`FEEDBACK` 和 `REPORT`，每步核对待处理量和租约。切回旧版本前停新领取并等待在途写回，核对尚未处理的出题、评分和报告。切换过程中只保留一套调度入口。
+
 ## 3. 日志
 
 - 统一 JSON：`ts/level/service/env/traceId/requestId/userId/sessionId/scene/latencyMs/code/msg`。
@@ -124,6 +130,24 @@
 3. 以流水为准修正余额，写补偿流水与审计日志。
 4. 检查是否有重复消费/漏写流水，修复代码后灰度。
 5. 全量对账，确认无其他用户受影响。
+
+上线前可用下列只读查询找出失败且留下部分原题的历史会话，逐笔核对扣减、退还及人工补偿。历史补偿需在单独审批后执行。
+
+```sql
+WITH partial_sessions AS (
+    SELECT s.id, s.user_id, s.failure_reason, s.question_count, count(*) AS stored_questions
+    FROM interview_session s
+    JOIN interview_question q ON q.session_id = s.id AND q.source <> 'FOLLOW_UP'
+    WHERE s.status = 'FAILED'
+    GROUP BY s.id
+    HAVING count(*) < s.question_count
+)
+SELECT s.*, l.id AS ledger_id, l.reason, l.delta, l.created_at AS ledger_created_at
+FROM partial_sessions s
+LEFT JOIN quota_ledger l ON l.user_id = s.user_id AND l.quota_type = 'INTERVIEW'
+    AND l.ref_type = 'INTERVIEW_SESSION' AND l.ref_id = s.id
+ORDER BY s.id, l.id;
+```
 
 ### 7.4 报告积压
 

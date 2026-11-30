@@ -61,16 +61,6 @@ public class InterviewReportRepositoryImpl implements InterviewReportRepository 
     }
 
     @Override
-    public List<Long> findStaleGenerating(int staleSeconds, int limit) {
-        return reportMapper.findStaleGenerating(staleSeconds, limit);
-    }
-
-    @Override
-    public boolean claim(long id, int staleSeconds, String generationToken) {
-        return reportMapper.claim(id, staleSeconds, generationToken) > 0;
-    }
-
-    @Override
     public int markReady(
             long id,
             BigDecimal overallScore,
@@ -80,7 +70,8 @@ public class InterviewReportRepositoryImpl implements InterviewReportRepository 
             String risksJson,
             String improvementPlanJson,
             String questionBreakdownJson,
-            String generationToken) {
+            String statsJson,
+            int jobRevision) {
         return reportMapper.markReady(
                 id,
                 overallScore,
@@ -90,18 +81,18 @@ public class InterviewReportRepositoryImpl implements InterviewReportRepository 
                 risksJson,
                 improvementPlanJson,
                 questionBreakdownJson,
-                generationToken);
+                statsJson,
+                jobRevision);
     }
 
     @Override
-    public int incrementAttempts(long id, String lastError, String generationToken) {
-        Integer attempts = reportMapper.incrementAttempts(id, lastError, generationToken);
-        return attempts == null ? 0 : attempts;
+    public boolean requestRecalculation(long sessionId) {
+        return reportMapper.requestRecalculation(sessionId) > 0;
     }
 
     @Override
-    public int markFailed(long id, String lastError, String generationToken) {
-        return reportMapper.markFailed(id, lastError, generationToken);
+    public int markFailed(long id, String lastError, int jobRevision) {
+        return reportMapper.markFailed(id, lastError, jobRevision);
     }
 
     @Override
@@ -128,7 +119,13 @@ public class InterviewReportRepositoryImpl implements InterviewReportRepository 
                 row.getAttempts() == null ? 0 : row.getAttempts(),
                 row.getLastError(),
                 row.getGeneratedAt(),
-                row.getCreatedAt());
+                row.getCreatedAt(),
+                row.getScoringVersion() == null ? 1 : row.getScoringVersion(),
+                row.getScoringRevision() == null ? 0 : row.getScoringRevision(),
+                row.getScoringStatsJson() == null
+                        ? null
+                        : jsonCodec.read(row.getScoringStatsJson(), new TypeReference<InterviewReport.ScoreStats>() {}),
+                row.getJobRevision() == null ? 1 : row.getJobRevision());
     }
 
     private List<String> parseStrings(String json) {

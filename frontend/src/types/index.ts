@@ -330,6 +330,7 @@ export interface Question {
   answerText?: string | null | undefined
   durationMs?: number | null | undefined
   answerId?: string | null | undefined
+  followUpParent?: boolean | undefined
 }
 
 export type InterviewerStyle = 'GENTLE' | 'STANDARD' | 'PRESSURE'
@@ -353,6 +354,7 @@ export type InterviewStatus =
   | 'PAUSED'
   | 'FINISHED'
   | 'REPORT_GENERATING'
+  | 'REPORT_FAILED'
   | 'COMPLETED'
   | 'ABANDONED'
   | 'FAILED'
@@ -376,6 +378,8 @@ export interface InterviewSession {
   questionCount?: number | undefined
   reportId?: string | null | undefined
   quotaRefunded?: boolean | undefined
+  canFollowUp?: boolean | undefined
+  remainingFollowUps?: number | undefined
 }
 
 export interface InterviewCreatePayload {
@@ -457,6 +461,16 @@ export interface ImprovementItem {
   resource: string
 }
 
+export type ReportQuestionStatus = 'SCORED' | 'SKIPPED' | 'UNANSWERED' | 'SCORING_FAILED' | 'REJECTED'
+
+export interface ReportScoreCounts {
+  scored: number
+  submitted: number
+  total: number
+  skipped: number
+  unanswered: number
+}
+
 export interface ReportBreakdownItem {
   questionId: string
   answerId?: string | undefined
@@ -464,6 +478,7 @@ export interface ReportBreakdownItem {
   seq: number
   dimension: QuestionDimension
   score: number | null
+  status?: ReportQuestionStatus | null | undefined
   summary?: string | null | undefined
   question?: string | null | undefined
   answer?: string | null | undefined
@@ -477,6 +492,7 @@ export interface ReportMatch {
 }
 
 export interface ReportSummary {
+  scoringVersion?: number | undefined
   id: string
   sessionId: string
   status: ReportStatus
@@ -518,6 +534,12 @@ export interface DashboardData {
 }
 
 export interface Report {
+  scoringVersion?: number | undefined
+  scoringRevision?: number | undefined
+  scoringMode?: string | null | undefined
+  scoredPerformance?: number | null | undefined
+  scoringCoverage?: number | null | undefined
+  scoreCounts?: ReportScoreCounts | null | undefined
   id: string
   sessionId: string
   title: string
@@ -538,6 +560,12 @@ export interface Report {
 }
 
 export interface ReportDetailDto {
+  scoringVersion?: number | undefined
+  scoringRevision?: number | undefined
+  scoringMode?: string | null | undefined
+  scoredPerformance?: number | null | undefined
+  scoringCoverage?: number | null | undefined
+  scoreCounts?: ReportScoreCounts | null | undefined
   id: string
   sessionId: string
   title?: string | null | undefined

@@ -91,8 +91,13 @@ public class InterviewSessionRepositoryImpl implements InterviewSessionRepositor
     }
 
     @Override
-    public boolean markReady(long id) {
-        return sessionMapper.markReady(id) > 0;
+    public boolean markReady(long id, String scoringContext) {
+        return sessionMapper.markReady(id, scoringContext) > 0;
+    }
+
+    @Override
+    public Optional<String> findScoringContext(long id) {
+        return Optional.ofNullable(sessionMapper.findScoringContext(id));
     }
 
     @Override
@@ -156,13 +161,8 @@ public class InterviewSessionRepositoryImpl implements InterviewSessionRepositor
     }
 
     @Override
-    public boolean advanceAfterAnswer(long id) {
-        return sessionMapper.advanceAfterAnswer(id) > 0;
-    }
-
-    @Override
-    public boolean advanceAfterSkip(long id) {
-        return sessionMapper.advanceAfterSkip(id) > 0;
+    public boolean advanceQuestion(long id, int nextSeq, boolean answered) {
+        return sessionMapper.advanceQuestion(id, nextSeq, answered) > 0;
     }
 
     @Override

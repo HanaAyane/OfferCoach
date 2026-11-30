@@ -35,6 +35,7 @@
 | 面试 | `GET /interviews/{id}/events` | USER | 出题 SSE |
 | 面试 | `GET /interviews/{id}/questions` | USER | 题目列表 |
 | 面试 | `POST /interviews/{id}/questions/{qid}/skip` | USER | 跳过 |
+| 面试 | `POST /interviews/{id}/questions/{qid}/follow-up` | USER | 追加追问 |
 | 面试 | `POST /interviews/{id}/pause`、`/resume`、`/abandon` | USER | 暂停/恢复/放弃 |
 | 回答 | `POST /interviews/{id}/answers` | USER | 提交文字回答 |
 | 回答 | `POST /interviews/{id}/answers/audio` | USER | 提交语音回答 |
@@ -549,6 +550,7 @@
 }
 ```
 
+- 新会话的 `config.language` 支持简体中文、英语和日语，推荐使用 `zh-CN`、`en-US` 或 `ja-JP`。其他标签返回字段校验错误。既有会话继续读取原配置。
 - `jdId` 与 `previewToken` **至少提供一个**（同时提供时以 `jdId` 为准）；`previewToken` 来自 `POST /jds/preview`，在创建会话的同一事务内落库为 JD。
 - `previewToken` 提交成功后即失效；缓存过期返回 `409`（`details.reason=PREVIEW_EXPIRED`）。
 
@@ -605,9 +607,11 @@ data: {"ts":"2026-11-07T09:40:10Z"}
 }
 ```
 
+会话详情包含 `canFollowUp` 和 `remainingFollowUps`。题目项的 `followUpParent` 表示该题已有可继续追问的回答。
+
 会话为 `FAILED` 或 `ABANDONED` 时，详情的 `quotaRefunded` 表示该场的返还是否已入账。其他状态可省略此字段或返回 `null`。
 
-`GET /interviews/{id}/questions` 在 `CREATED` 或 `PREPARING` 时返回空列表。发布后按现有题目顺序返回，`FAILED` 或 `ABANDONED` 时返回 `409 STATE_CONFLICT`。
+`GET /interviews/{id}/questions` 在 `CREATED` 或 `PREPARING` 时返回空列表。发布后按序返回当前待答题和已答、已跳过题，`FAILED` 或 `ABANDONED` 时返回 `409 STATE_CONFLICT`。
 
 ```json
 {
@@ -631,9 +635,11 @@ data: {"ts":"2026-11-07T09:40:10Z"}
 - `POST /interviews/{id}/pause`、`POST /interviews/{id}/resume` 切换 `PAUSED/IN_PROGRESS`。
 - `POST /interviews/{id}/abandon` → `204`。允许从 `CREATED/PREPARING/READY/IN_PROGRESS/PAUSED` 主动放弃。题集发布前返还额度，可从会话详情读取 `quotaRefunded`。
 
+`POST /interviews/{id}/questions/{qid}/follow-up` 接受可选的 `Idempotency-Key`，返回追加题的 `id/seq/text/dimension/difficulty/referencePoints`。原题全部已答或跳过后可追加，父题须有有效回答，每场最多两题。追问在题尾按序处理。
+
 ### 6.4 提交回答
 
-`POST /interviews/{id}/answers`（`Idempotency-Key` 必填）
+`POST /interviews/{id}/answers`（支持 `Idempotency-Key`）
 
 ```json
 {
@@ -653,12 +659,13 @@ data: {"ts":"2026-11-07T09:40:10Z"}
 }
 ```
 
-- 服务端在事务提交后异步生成反馈；前端推荐先轮询 `GET /interviews/{id}/answers/{answerId}/feedback/status`（`200` + `{"status":"SCORING"}` 表示生成中），`READY` 后再取 `GET .../feedback`；旧客户端也可继续直接轮询反馈（`404` 表示尚未生成）。
+- 回答、游标和评分任务一并提交；前端推荐先轮询 `GET /interviews/{id}/answers/{answerId}/feedback/status`（`200` + `{"status":"SCORING"}` 表示生成中），`READY` 后再取 `GET .../feedback`；旧客户端也可继续直接轮询反馈（`404` 表示尚未生成）。
 - 兼容字段 `stream` 仅在显式开启 `oc.ai.sse-enabled` 时可用，默认关闭。
 
-错误：
+作答和追问的幂等键以用户、会话和操作为作用域。原键与原请求重发时返回同一结果 ID。相同键对应不同内容返回 `409 DUPLICATE_REQUEST`。语音作答以原始音频摘要与请求参数做比较，处理中返回 `409 STATE_CONFLICT`，`details.reason=REQUEST_IN_PROGRESS` 且 `details.retryable=true`。此时客户端可用同一键重试。作答重放可直接轮询反馈。
 
-- `409 DUPLICATE_ANSWER`，`details.answerId` 指向已有回答，客户端应直接打开反馈。
+- 不传键或使用新键重复作答仍返回 `409 DUPLICATE_ANSWER`，`details.answerId` 指向已有回答。
+- 作答和跳过必须指向当前待答题，顺序冲突返回 `409 STATE_CONFLICT`，`details.reason=NOT_CURRENT_QUESTION`。
 - `422 VALIDATION_FAILED`：长度不足 10 或超过 4000。
 - `409 STATE_CONFLICT`：会话非 `IN_PROGRESS`。
 
@@ -817,9 +824,13 @@ data: {"feedbackId":"50001","overallScore":8.1,"dimensions":{"content":8.5,"stru
 }
 ```
 
+`scoringVersion` 表示计分口径，`scoringRevision` 表示同份报告发布的评分快照版本。版本 2 的详情额外返回 `scoredPerformance`（0–100）、`scoringCoverage`（0–1）、`scoreCounts`（`scored/submitted/total/skipped/unanswered`）及 `scoringMode`（`MODEL/RULES/MIXED`）。旧报告使用版本 1，覆盖率字段可为空。
+
+版本 2 的逐题状态为 `SCORED/SKIPPED/UNANSWERED/SCORING_FAILED/REJECTED`。跳过和未答的题目得分为 0，评分失败或被拒绝的题目得分为空。整场成绩和雷达图使用同一分母，已评分表现仅使用有评分的题。评分覆盖率为已评分题数除以已提交题数。迟到的评分会触发新版快照。
+
 ### 8.2 重试与导出
 
-- `POST /reports/{id}/retry`：仅 `FAILED` 可重试，`202`；报告置回 `GENERATING`，会话置回 `REPORT_GENERATING`，重置 `attempts`，不扣额度；手动重试最多 3 次/报告。生成前会等待所有可评分回答完成，最多自动重试 6 次（每次间隔 5 秒）。
+- `POST /reports/{id}/retry` 受理 `FAILED` 报告，返回 `202` 并登记新版本的报告任务。没有可用评分时还会重新安排失败回答的评分。等待评分期间按队列重新检查，业务失败按退避重试。
 - 逐题 `strengths/improvements/evidence` 按题目场景生成：项目题看职责与结果，技术题看原理与取舍，行为题看冲突与复盘，匹配题看动机与计划；同时参考 `referencePoints` 覆盖情况给出题目专属改进项。
 - 当前前端使用浏览器「打印 / 存为 PDF」，默认文件名由 `公司-岗位-YYMMDD` 构成（如 `云帆科技-高级后端工程师-261107`）；打印时会展开逐题拆解并临时切到浅色主题。
 - `POST /reports/{id}/export`（V1.1，未实现）：请求服务端生成 PDF，`202`；`GET /reports/{id}/export` 查询进度。
