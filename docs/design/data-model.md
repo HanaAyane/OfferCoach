@@ -489,11 +489,30 @@ CREATE INDEX idx_question_family_lower ON question_bank(status, lower(job_family
 **状态机约束（应用层 + 定时清理）**：
 
 - `interview_session` 的合法迁移见 PRD 6.4；不允许跨级跳转（如 `CREATED → COMPLETED`）。
+- 出题发布锁定 `interview_session` 行，在同一事务中写入完整题集并迁移 `PREPARING → READY`。发布前的失败和放弃将状态更新与额度返还一并提交，沿用 `interview-refund:<sessionId>` 幂等键。
 - 24h 无活动的 `IN_PROGRESS/PAUSED` 会话由定时任务置为 `ABANDONED`。
 - 每题只能有一条 `interview_answer`；重复提交返回已有记录。
 - `interview_report.generation_token` 是生成租约：只有持有当前 token 的 worker 能写入 READY/FAILED，避免慢任务或重试覆盖新结果。
 - `answer_feedback.evidence` 格式：`[{"quote":"原文片段","reason":"评分依据"}]`，最多 3 条。
 - `interview_question.dimension` 是**题目主题**（专业深度/项目/行为/岗位匹配）；`answer_feedback.dimensions` 的 5 个键是**评分维度**，两套枚举不可混用。
+
+以下只读查询列出曾落库部分题目的失败会话，以及其扣减和返还流水。结果用于核对历史补偿，补偿需单独审批。
+
+```sql
+SELECT s.id AS session_id, s.user_id, s.question_count,
+       q.stored_count, charge.delta AS charge_delta, refund.delta AS refund_delta
+FROM interview_session s
+CROSS JOIN LATERAL (
+    SELECT count(*) AS stored_count
+    FROM interview_question
+    WHERE session_id = s.id
+) q
+LEFT JOIN quota_ledger charge
+    ON charge.user_id = s.user_id AND charge.idempotency_key = 'interview-charge:' || s.id
+LEFT JOIN quota_ledger refund
+    ON refund.user_id = s.user_id AND refund.idempotency_key = 'interview-refund:' || s.id
+WHERE s.status = 'FAILED' AND q.stored_count BETWEEN 1 AND s.question_count - 1;
+```
 
 ## 6. 题库、Prompt 与实验
 

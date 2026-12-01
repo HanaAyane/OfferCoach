@@ -13,7 +13,6 @@ import com.offercoach.interview.resume.application.port.ResumeRepository;
 import com.offercoach.interview.resume.domain.Resume;
 import com.offercoach.interview.session.application.QuestionContextBuilder.QuestionContext;
 import com.offercoach.interview.session.application.QuestionGroundingService.Grounding;
-import com.offercoach.interview.session.application.port.InterviewQuestionRepository;
 import com.offercoach.interview.session.application.port.InterviewSessionRepository;
 import com.offercoach.interview.session.domain.InterviewQuestion;
 import com.offercoach.interview.session.domain.InterviewSession;
@@ -30,17 +29,18 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 出题 worker：题库召回优先（至少 60%），不足用 AI 生成，仍不足用模板兜底。
- * 逐题落库以便 SSE 展示进度；生成失败置 FAILED 并幂等退款。
+ * 整套题生成后一次发布；生成失败置 FAILED 并幂等退款。
  */
 @Service
 public class QuestionGenerationWorker {
 
     private static final Logger log = LoggerFactory.getLogger(QuestionGenerationWorker.class);
 
-    private static final int MIN_QUESTION_COUNT = 1;
     private static final int MAX_CANDIDATES = 120;
     private static final int MAX_PROMPT_SUMMARY = 600;
     private static final String FAILURE_REASON = "QUESTION_GEN_FAILED";
@@ -62,7 +62,6 @@ public class QuestionGenerationWorker {
             """;
 
     private final InterviewSessionRepository sessionRepository;
-    private final InterviewQuestionRepository questionRepository;
     private final ResumeRepository resumeRepository;
     private final JobDescriptionRepository jdRepository;
     private final QuestionRetriever questionRetriever;
@@ -76,7 +75,6 @@ public class QuestionGenerationWorker {
 
     public QuestionGenerationWorker(
             InterviewSessionRepository sessionRepository,
-            InterviewQuestionRepository questionRepository,
             ResumeRepository resumeRepository,
             JobDescriptionRepository jdRepository,
             QuestionRetriever questionRetriever,
@@ -88,7 +86,6 @@ public class QuestionGenerationWorker {
             QuestionGroundingService groundingService,
             InterviewProperties properties) {
         this.sessionRepository = sessionRepository;
-        this.questionRepository = questionRepository;
         this.resumeRepository = resumeRepository;
         this.jdRepository = jdRepository;
         this.questionRetriever = questionRetriever;
@@ -104,6 +101,7 @@ public class QuestionGenerationWorker {
     /**
      * 执行一次出题；非 PREPARING 或会话缺失时直接返回。
      */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void generate(long sessionId) {
         Optional<InterviewSession> found = sessionRepository.findAny(sessionId);
         if (found.isEmpty() || !SessionStatus.PREPARING.equals(found.get().status())) {
@@ -139,7 +137,10 @@ public class QuestionGenerationWorker {
         }
         QuestionContext context = contextBuilder.build(resume.get(), jd.get());
         SessionConfig config = sessionService.configOf(session);
-        int count = Math.min(Math.max(config.questionCount(), MIN_QUESTION_COUNT), 20);
+        int count = session.questionCount();
+        if (count < InterviewSessionService.MIN_QUESTIONS || count > InterviewSessionService.MAX_QUESTIONS) {
+            throw new IllegalStateException("会话题数超出范围");
+        }
         QuestionPlan plan = QuestionPlan.of(count, config.difficulty());
         boolean technical = context.technical();
 
@@ -169,8 +170,8 @@ public class QuestionGenerationWorker {
         if (needsAi) {
             aiUsage = fillWithAi(drafts, context, technical, grounding);
         }
-        persist(session.id(), drafts, technical, grounding);
-        sessionService.markReady(session.id());
+        boolean published = sessionService.publishQuestions(
+                session.userId(), session.id(), buildQuestions(session.id(), drafts, technical, grounding));
         boolean aiAvailable = aiGateway.available();
         aiCallLogger.log(
                 session.userId(),
@@ -186,6 +187,9 @@ public class QuestionGenerationWorker {
                 null,
                 session.id(),
                 null);
+        if (!published) {
+            return;
+        }
         log.info(
                 "出题完成：sessionId={} count={} bank={} generated={} grounding={} sources={}",
                 session.id(),
@@ -318,7 +322,9 @@ public class QuestionGenerationWorker {
         return result;
     }
 
-    private void persist(long sessionId, List<PendingDraft> drafts, boolean technical, Grounding grounding) {
+    private List<InterviewQuestion> buildQuestions(
+            long sessionId, List<PendingDraft> drafts, boolean technical, Grounding grounding) {
+        List<InterviewQuestion> questions = new ArrayList<>(drafts.size());
         int seq = 1;
         for (PendingDraft draft : drafts) {
             QuestionDraft content = draft.resolved();
@@ -343,7 +349,7 @@ public class QuestionGenerationWorker {
                                     .toList());
                 }
             }
-            questionRepository.insert(new InterviewQuestion(
+            questions.add(new InterviewQuestion(
                     0,
                     sessionId,
                     seq,
@@ -359,6 +365,7 @@ public class QuestionGenerationWorker {
                     "PENDING"));
             seq++;
         }
+        return questions;
     }
 
     /**

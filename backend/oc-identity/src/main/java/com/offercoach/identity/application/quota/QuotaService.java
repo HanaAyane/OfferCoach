@@ -256,6 +256,14 @@ public class QuotaService {
         return applyDelta(userId, type, amount, reason, refType, refId, idemKey, false);
     }
 
+    /** 根据退款幂等键读取已经入账的额度返还。 */
+    public boolean hasRefund(long userId, String idemKey) {
+        return quotaRepository
+                .findLedger(userId, idemKey)
+                .filter(entry -> entry.delta() > 0)
+                .isPresent();
+    }
+
     /**
      * 发放奖励额度（邀请奖励、运营补偿）；与扣减共用行锁与幂等逻辑。
      */

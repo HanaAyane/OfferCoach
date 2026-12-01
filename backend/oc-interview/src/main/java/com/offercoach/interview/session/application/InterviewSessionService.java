@@ -50,8 +50,8 @@ public class InterviewSessionService {
 
     private static final Set<String> DIFFICULTIES = Set.of("EASY", "MEDIUM", "HARD", "MIXED");
     private static final String ANSWER_MODE_TEXT = "TEXT";
-    private static final int MIN_QUESTIONS = 1;
-    private static final int MAX_QUESTIONS = 20;
+    static final int MIN_QUESTIONS = 1;
+    static final int MAX_QUESTIONS = 20;
     private static final int MIN_TIME_LIMIT = 60;
     private static final int MAX_TIME_LIMIT = 900;
     private static final int MAX_PAGE_SIZE = 100;
@@ -215,23 +215,23 @@ public class InterviewSessionService {
         return toView(loadOwned(userId, sessionId));
     }
 
-    /**
-     * 题目列表：READY 首次访问自动进入 IN_PROGRESS，只返回当前及已答/已跳过题目。
-     *
-     * <p>FAILED / ABANDONED 等终态一律拒绝：看门狗把超时会话置 FAILED 时，出题任务可能已经把题目
-     * 落库了，若不拦住，用户就能在已退款的会话里白拿整套题目。</p>
-     */
+    /** 题目列表：发布前为空；READY 首次访问自动进入 IN_PROGRESS。 */
+    @Transactional
     public List<QuestionView> questions(long userId, long sessionId) {
         InterviewSession session = loadOwned(userId, sessionId);
+        if (SessionStatus.CREATED.equals(session.status()) || SessionStatus.PREPARING.equals(session.status())) {
+            return List.of();
+        }
+        if (SessionStatus.READY.equals(session.status())) {
+            if (sessionRepository.markInProgress(sessionId)) {
+                questionRepository.markAsked(sessionId, session.currentSeq());
+            }
+            session = loadOwned(userId, sessionId);
+        }
         if (SessionStatus.FAILED.equals(session.status()) || SessionStatus.ABANDONED.equals(session.status())) {
             throw new BizException(
                     ErrorCode.STATE_CONFLICT,
                     Map.of("status", session.status(), "reason", "SESSION_CLOSED", "message", "会话已结束，请重新创建"));
-        }
-        if (SessionStatus.READY.equals(session.status())) {
-            sessionRepository.markInProgress(sessionId);
-            questionRepository.markAsked(sessionId, session.currentSeq());
-            session = loadOwned(userId, sessionId);
         }
         Map<Long, InterviewAnswer> answerByQuestion = answerRepository.listBySession(sessionId).stream()
                 .collect(java.util.stream.Collectors.toMap(
@@ -281,24 +281,18 @@ public class InterviewSessionService {
         }
     }
 
-    /**
-     * 主动放弃：未提交任何回答时幂等退款；已作答不退。
-     */
+    /** 主动放弃：按持锁后看到的发布状态结算额度。 */
+    @Transactional
     public void abandon(long userId, long sessionId) {
-        InterviewSession session = loadOwned(userId, sessionId);
+        InterviewSession session = sessionRepository
+                .findOwnedForUpdate(userId, sessionId)
+                .orElseThrow(() -> new BizException(ErrorCode.RESOURCE_NOT_FOUND, Map.of("sessionId", sessionId)));
         SessionStateMachine.require(session.status(), SessionStatus.ABANDONED);
-        Boolean abandoned = transactionTemplate.execute(status -> {
-            if (!sessionRepository.abandon(sessionId)) {
-                throw new BizException(ErrorCode.STATE_CONFLICT, Map.of("status", reloadStatus(sessionId)));
-            }
-            // 题目已生成即视为已消耗出题成本，放弃不再退款，避免"生成后放弃"刷额度。
-            if (answerRepository.countBySession(sessionId) == 0 && questionRepository.countBySession(sessionId) == 0) {
-                return refundInTx(userId, sessionId);
-            }
-            return Boolean.FALSE;
-        });
-        if (Boolean.FALSE.equals(abandoned)) {
-            log.info("会话放弃未退款（已有作答或题目）：sessionId={}", sessionId);
+        if (!sessionRepository.abandon(sessionId)) {
+            throw new BizException(ErrorCode.STATE_CONFLICT, Map.of("status", reloadStatus(sessionId)));
+        }
+        if (SessionStatus.CREATED.equals(session.status()) || SessionStatus.PREPARING.equals(session.status())) {
+            refundInTx(userId, sessionId);
         }
     }
 
@@ -333,11 +327,32 @@ public class InterviewSessionService {
         return finished;
     }
 
-    /** 出题 worker 完成后置 READY；若会话已被放弃则忽略。 */
-    public void markReady(long sessionId) {
-        if (!sessionRepository.markReady(sessionId)) {
-            log.info("会话已不在 PREPARING，忽略出题完成：sessionId={}", sessionId);
+    /** 持锁发布整套题。生成、检索和模型调用均在进入此事务之前完成。 */
+    @Transactional
+    public boolean publishQuestions(long userId, long sessionId, List<InterviewQuestion> questions) {
+        InterviewSession session =
+                sessionRepository.findOwnedForUpdate(userId, sessionId).orElse(null);
+        if (session == null || !SessionStatus.PREPARING.equals(session.status())) {
+            return false;
         }
+        if (questions.isEmpty() || questions.size() != session.questionCount()) {
+            throw new IllegalStateException("待发布题数与会话题数不一致");
+        }
+        for (int index = 0; index < questions.size(); index++) {
+            InterviewQuestion question = questions.get(index);
+            if (question.sessionId() != sessionId || question.seq() != index + 1) {
+                throw new IllegalStateException("待发布题目的会话或序号无效");
+            }
+        }
+        for (InterviewQuestion question : questions) {
+            if (questionRepository.insert(question) <= 0) {
+                throw new IllegalStateException("面试题写入失败");
+            }
+        }
+        if (!sessionRepository.markReady(sessionId)) {
+            throw new IllegalStateException("发布面试题时未能更新会话状态");
+        }
+        return true;
     }
 
     /**
@@ -347,44 +362,22 @@ public class InterviewSessionService {
      * 会话已是 FAILED 而额度仍被扣着，且没有任何任务会重试（看门狗只看 PREPARING），
      * 用户会永久损失一次额度。同事务下要么都成功，要么都回滚由看门狗再次触发。</p>
      */
+    @Transactional
     public void markGenerationFailed(long userId, long sessionId, String reason) {
-        Boolean failed = transactionTemplate.execute(status -> {
-            if (!sessionRepository.markGenerationFailed(sessionId, reason)) {
-                return Boolean.FALSE;
-            }
-            // 题目已落库时视为已消耗出题成本，与 abandon 口径一致。
-            if (questionRepository.countBySession(sessionId) > 0) {
-                log.info("出题失败但题目已落库，不退款：sessionId={}", sessionId);
-                return Boolean.TRUE;
-            }
-            return refundInTx(userId, sessionId);
-        });
-        if (Boolean.FALSE.equals(failed)) {
-            log.info("会话已不在 PREPARING，忽略出题失败处理：sessionId={}", sessionId);
+        if (sessionRepository.markGenerationFailed(sessionId, reason)) {
+            refundInTx(userId, sessionId);
         }
     }
 
     /**
      * 事务内退款；失败向上抛，让调用方事务整体回滚，避免"状态已变但额度未退"。
      */
-    private boolean refundInTx(long userId, long sessionId) {
-        quotaService.refund(
-                userId, QuotaType.INTERVIEW, 1, REFUND_REASON, REF_TYPE, sessionId, "interview-refund:" + sessionId);
-        return true;
+    private void refundInTx(long userId, long sessionId) {
+        quotaService.refund(userId, QuotaType.INTERVIEW, 1, REFUND_REASON, REF_TYPE, sessionId, refundKey(sessionId));
     }
 
-    /**
-     * 尽力退款：用于没有外层事务可依赖的场景（如看门狗批量修复），失败只告警。
-     */
-    public void refundQuietly(long userId, long sessionId) {
-        try {
-            refundInTx(userId, sessionId);
-        } catch (RuntimeException exception) {
-            log.warn(
-                    "会话退款未完成：sessionId={} reason={}",
-                    sessionId,
-                    exception.getClass().getSimpleName());
-        }
+    private static String refundKey(long sessionId) {
+        return "interview-refund:" + sessionId;
     }
 
     public InterviewSession loadOwned(long userId, long sessionId) {
@@ -406,6 +399,10 @@ public class InterviewSessionService {
         JobDescription jd =
                 jdRepository.findOwned(session.userId(), session.jdId()).orElse(null);
         InterviewReport report = reportRepository.findBySession(session.id()).orElse(null);
+        Boolean quotaRefunded = null;
+        if (SessionStatus.FAILED.equals(session.status()) || SessionStatus.ABANDONED.equals(session.status())) {
+            quotaRefunded = quotaService.hasRefund(session.userId(), refundKey(session.id()));
+        }
         return new SessionView(
                 session.id(),
                 session.status(),
@@ -422,7 +419,8 @@ public class InterviewSessionService {
                 report == null ? null : Long.toString(report.id()),
                 session.startedAt(),
                 session.lastActiveAt(),
-                session.createdAt());
+                session.createdAt(),
+                quotaRefunded);
     }
 
     static SessionSummary toSummary(InterviewSession session) {
@@ -586,7 +584,8 @@ public class InterviewSessionService {
             String reportId,
             OffsetDateTime startedAt,
             OffsetDateTime lastActiveAt,
-            OffsetDateTime createdAt) {}
+            OffsetDateTime createdAt,
+            Boolean quotaRefunded) {}
 
     public record QuestionView(
             long id,

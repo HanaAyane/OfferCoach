@@ -1,8 +1,6 @@
 package com.offercoach.interview.session.application;
 
 import com.offercoach.interview.config.InterviewProperties;
-import com.offercoach.interview.session.application.port.InterviewAnswerRepository;
-import com.offercoach.interview.session.application.port.InterviewQuestionRepository;
 import com.offercoach.interview.session.application.port.InterviewSessionRepository;
 import com.offercoach.interview.session.domain.InterviewSession;
 import java.time.Duration;
@@ -15,7 +13,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 /**
- * 定时清理 24 小时无活动的进行中会话；未答任何题时幂等退款。
+ * 定时放弃长时间无活动的进行中或暂停会话，此时题目已发布。
  */
 @Service
 public class SessionIdleAbandoner {
@@ -24,21 +22,10 @@ public class SessionIdleAbandoner {
     private static final int BATCH_SIZE = 50;
 
     private final InterviewSessionRepository sessionRepository;
-    private final InterviewAnswerRepository answerRepository;
-    private final InterviewQuestionRepository questionRepository;
-    private final InterviewSessionService sessionService;
     private final InterviewProperties properties;
 
-    public SessionIdleAbandoner(
-            InterviewSessionRepository sessionRepository,
-            InterviewAnswerRepository answerRepository,
-            InterviewQuestionRepository questionRepository,
-            InterviewSessionService sessionService,
-            InterviewProperties properties) {
+    public SessionIdleAbandoner(InterviewSessionRepository sessionRepository, InterviewProperties properties) {
         this.sessionRepository = sessionRepository;
-        this.answerRepository = answerRepository;
-        this.questionRepository = questionRepository;
-        this.sessionService = sessionService;
         this.properties = properties;
     }
 
@@ -55,11 +42,6 @@ public class SessionIdleAbandoner {
         for (InterviewSession session : idleSessions) {
             if (!sessionRepository.markIdleAbandoned(session.id(), cutoff)) {
                 continue;
-            }
-            // 与手动放弃一致：题目已生成即视为已消耗出题成本，不再退款。
-            if (answerRepository.countBySession(session.id()) == 0
-                    && questionRepository.countBySession(session.id()) == 0) {
-                sessionService.refundQuietly(session.userId(), session.id());
             }
             log.info("超时会话已放弃：sessionId={}", session.id());
         }

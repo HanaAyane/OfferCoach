@@ -375,6 +375,7 @@ export interface InterviewSession {
   jdSourceUrl?: string | null | undefined
   questionCount?: number | undefined
   reportId?: string | null | undefined
+  quotaRefunded?: boolean | undefined
 }
 
 export interface InterviewCreatePayload {
